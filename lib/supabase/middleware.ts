@@ -1,92 +1,84 @@
-import { createMiddlewareClient } from "@supabase/auth-helpers-nextjs"
+// middleware.ts
 import { NextResponse, type NextRequest } from "next/server"
+import { createClient } from "@supabase/supabase-js"
 
-// Check if Supabase environment variables are available
-export const isSupabaseConfigured =
+// Validar configuración de Supabase
+const isSupabaseConfigured =
   typeof process.env.NEXT_PUBLIC_SUPABASE_URL === "string" &&
   process.env.NEXT_PUBLIC_SUPABASE_URL.length > 0 &&
   typeof process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY === "string" &&
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY.length > 0
 
-export async function updateSession(request: NextRequest) {
+export async function middleware(request: NextRequest) {
   console.log("🔄 [MIDDLEWARE] Procesando request:", request.url)
 
-  // If Supabase is not configured, just continue without auth
   if (!isSupabaseConfigured) {
     console.log("⚠️ [MIDDLEWARE] Supabase no configurado, continuando sin auth")
     return NextResponse.next()
   }
 
-  const response = NextResponse.next({
-    request: {
-      headers: request.headers,
-    },
-  })
+  const response = NextResponse.next()
+  const url = new URL(request.url)
+  const pathname = url.pathname
 
-  const supabase = createMiddlewareClient({ req: request, res: response })
-  const requestUrl = new URL(request.url)
-  const pathname = requestUrl.pathname
+  // Crear cliente Supabase (Edge-compatible)
+  const supabase = createClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    {
+      global: {
+        headers: { Authorization: request.headers.get("Authorization") ?? "" },
+      },
+    }
+  )
 
-  console.log("📍 [MIDDLEWARE] Ruta solicitada:", pathname)
-
-  // 1. Si hay código de auth, intercambia y redirige a dashboard
-  const code = requestUrl.searchParams.get("code")
+  // 1. Si viene con ?code=..., redirigir al dashboard
+  const code = url.searchParams.get("code")
   if (code) {
-    console.log("🔑 [MIDDLEWARE] Código de auth encontrado, intercambiando por sesión")
-    await supabase.auth.exchangeCodeForSession(code)
-    console.log("➡️ [MIDDLEWARE] Redirigiendo a dashboard después del intercambio")
+    console.log("🔑 [MIDDLEWARE] Código de auth detectado")
     return NextResponse.redirect(new URL("/dashboard", request.url))
   }
 
   try {
-    // 2. Obtener sesión
-    console.log("🔍 [MIDDLEWARE] Obteniendo sesión...")
+    // 2. Obtener usuario actual
     const {
-      data: { session },
-      error: sessionError,
-    } = await supabase.auth.getSession()
+      data: { user },
+      error,
+    } = await supabase.auth.getUser()
 
-    if (sessionError) {
-      console.log("⚠️ [MIDDLEWARE] Error obteniendo sesión:", sessionError.message)
+    if (error) {
+      console.log("⚠️ [MIDDLEWARE] Error obteniendo usuario:", error.message)
     }
 
-    console.log("📊 [MIDDLEWARE] Sesión obtenida:", {
-      hasSession: !!session,
-      hasUser: !!session?.user,
-      userEmail: session?.user?.email,
-      expiresAt: session?.expires_at,
+    console.log("📊 [MIDDLEWARE] Usuario:", {
+      hasUser: !!user,
+      email: user?.email,
     })
-
-    // 3. Refrescar sesión si existe
-    if (session) {
-      console.log("🔄 [MIDDLEWARE] Refrescando sesión...")
-      const { error: refreshError } = await supabase.auth.refreshSession()
-      if (refreshError) {
-        console.log("⚠️ [MIDDLEWARE] Error refrescando sesión:", refreshError.message)
-      } else {
-        console.log("✅ [MIDDLEWARE] Sesión refrescada exitosamente")
-      }
-    }
 
     const isAuthPage = pathname === "/auth/login"
     const isDashboardRoute = pathname.startsWith("/dashboard")
 
-    // 4. Lógica de redirección clara
-    if (isDashboardRoute && !session?.user) {
-      console.log("🚫 [MIDDLEWARE] Sin usuario en dashboard, redirigiendo a login")
+    // 3. Redirecciones
+    if (isDashboardRoute && !user) {
+      console.log("🚫 [MIDDLEWARE] No autenticado en dashboard → login")
       return NextResponse.redirect(new URL("/auth/login", request.url))
     }
 
-    if (isAuthPage && session?.user) {
-      console.log("✅ [MIDDLEWARE] Con usuario en login, redirigiendo a dashboard")
+    if (isAuthPage && user) {
+      console.log("✅ [MIDDLEWARE] Usuario ya logueado → dashboard")
       return NextResponse.redirect(new URL("/dashboard", request.url))
     }
 
-    // 5. Continuar normalmente
-    console.log("✅ [MIDDLEWARE] Continuando con la request")
+    // 4. Continuar normal
+    console.log("✅ [MIDDLEWARE] Continuando request")
     return response
-  } catch (error) {
-    console.error("💥 [MIDDLEWARE] Error de auth:", error)
+  } catch (err) {
+    console.error("💥 [MIDDLEWARE] Error inesperado:", err)
     return response
   }
+}
+
+// Aplica el middleware a todas las rutas
+export const config = {
+  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
 }
